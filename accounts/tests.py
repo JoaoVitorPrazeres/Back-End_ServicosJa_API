@@ -1,10 +1,140 @@
 from django.test import TestCase
+from django.test import override_settings
 from django.utils import timezone
+from unittest.mock import patch
+from rest_framework.test import APITestCase
 from accounts.models import User, ClienteProfile, PrestadorProfile
 from servicos.models import CategoriaServico, Servico, PrestadorServicos
 from portfolio.models import PortfolioItem
 from contratacoes.models import SolicitacaoContato
 from avaliacoes.models import Avaliacao
+
+
+@override_settings(
+    GOOGLE_CLIENT_ID="google-client-id",
+    SECURE_SSL_REDIRECT=False,
+)
+class GoogleAuthTests(APITestCase):
+    endpoint = "/api/auth/google/"
+
+    def setUp(self):
+        self.claims = {
+            "sub": "google-sub-123",
+            "email": "google.user@example.com",
+            "email_verified": True,
+            "name": "Google User",
+        }
+        verifier = patch(
+            "accounts.views.id_token.verify_oauth2_token",
+            return_value=self.claims,
+        )
+        self.verify_token = verifier.start()
+        self.addCleanup(verifier.stop)
+
+    def post_google(self, **payload):
+        return self.client.post(
+            self.endpoint,
+            {"id_token": "valid-google-id-token", **payload},
+            format="json",
+        )
+
+    def test_existing_user_is_linked_and_receives_jwt_tokens(self):
+        user = User.objects.create_user(
+            username=self.claims["email"],
+            email=self.claims["email"],
+            nome_completo="Existing User",
+            tipo_usuario="cliente",
+            password="local-password",
+        )
+        profile = ClienteProfile.objects.create(
+            user=user,
+            cep="",
+            rua="",
+            numero_casa="",
+        )
+
+        response = self.post_google()
+
+        user.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(user.google_sub, self.claims["sub"])
+        self.assertEqual(response.data["user_id"], user.pk)
+        self.assertEqual(response.data["profile_id"], profile.pk)
+        self.assertIn("access", response.data)
+        self.assertIn("refresh", response.data)
+        self.verify_token.assert_called_once()
+
+    def test_first_login_creates_cliente_with_unusable_password(self):
+        response = self.post_google(tipo_perfil="cliente")
+
+        user = User.all_objects.get(email=self.claims["email"])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(user.tipo_usuario, "cliente")
+        self.assertFalse(user.has_usable_password())
+        self.assertEqual(user.google_sub, self.claims["sub"])
+        self.assertTrue(ClienteProfile.objects.filter(user=user).exists())
+        self.assertFalse(PrestadorProfile.objects.filter(user=user).exists())
+
+    def test_first_login_creates_prestador_profile(self):
+        response = self.post_google(tipo_perfil="prestador")
+
+        user = User.all_objects.get(email=self.claims["email"])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(user.tipo_usuario, "prestador")
+        self.assertFalse(user.has_usable_password())
+        self.assertTrue(PrestadorProfile.objects.filter(user=user).exists())
+
+    def test_invalid_google_token_returns_401(self):
+        self.verify_token.side_effect = ValueError("invalid token")
+
+        response = self.post_google(tipo_perfil="cliente")
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.data["code"], "invalid_google_token")
+        self.assertFalse(User.all_objects.exists())
+
+    def test_unverified_google_email_returns_401(self):
+        self.claims["email_verified"] = False
+
+        response = self.post_google(tipo_perfil="cliente")
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.data["code"], "unverified_google_identity")
+        self.assertFalse(User.all_objects.exists())
+
+    def test_google_verification_transport_error_returns_503(self):
+        from google.auth.exceptions import TransportError
+
+        self.verify_token.side_effect = TransportError("Google unavailable")
+
+        response = self.post_google(tipo_perfil="cliente")
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.data["code"], "google_verification_unavailable")
+        self.assertFalse(User.all_objects.exists())
+
+    def test_soft_deleted_user_cannot_sign_in(self):
+        user = User.objects.create_user(
+            username=self.claims["email"],
+            email=self.claims["email"],
+            nome_completo="Deleted User",
+            tipo_usuario="cliente",
+            password="local-password",
+        )
+        user.delete()
+
+        response = self.post_google(tipo_perfil="cliente")
+
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.data["code"], "account_disabled")
+        self.assertFalse(response.data.get("access"))
+
+    def test_new_user_must_choose_profile_before_account_creation(self):
+        response = self.post_google()
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data["code"], "profile_type_required")
+        self.assertFalse(User.all_objects.exists())
 
 
 class SoftDeleteCascataTest(TestCase):

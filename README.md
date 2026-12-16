@@ -29,6 +29,7 @@ O projeto foi construído utilizando as melhores práticas do ecossistema Python
 *   **Core Framework**: [Django 5.2](https://www.djangoproject.com/)
 *   **API Toolkit**: [Django Rest Framework (DRF)](https://www.django-rest-framework.org/)
 *   **Autenticação**: JWT (JSON Web Tokens) via `djangorestframework-simplejwt`
+*   **Login Google**: validação stateless de ID tokens via `google-auth`
 *   **Banco de Dados**: PostgreSQL (Produção) / SQLite (Desenvolvimento)
 *   **Documentação**: DRF Spectacular (Swagger UI & Redoc)
 *   **Armazenamento de Arquivos**: Cloudinary
@@ -67,6 +68,27 @@ A API possui documentação interativa completa. Com o servidor rodando, acesse:
 
 *   **Swagger UI**: `http://127.0.0.1:8000/api/docs/`
 *   **ReDoc**: `http://127.0.0.1:8000/api/redoc/`
+
+### Entrar com o Google
+
+Envie o ID token emitido pelo Google Identity Services para `POST /api/auth/google/`:
+
+```json
+{
+  "id_token": "<Google ID token>",
+  "tipo_perfil": "cliente"
+}
+```
+
+`tipo_perfil` aceita `cliente` ou `prestador` e é necessário apenas no primeiro acesso
+quando ainda não existe uma conta para o email Google. A API valida o token e devolve
+os tokens JWT do ServiçoJá. Contas já existentes são vinculadas pelo email verificado;
+contas desativadas por soft delete não podem autenticar.
+
+Configure `GOOGLE_CLIENT_ID` no ambiente da API com o Client ID OAuth do tipo
+"Aplicativo da Web". No Google Cloud Console, inclua a origem do frontend em
+"Origens JavaScript autorizadas". No Render, defina `GOOGLE_CLIENT_ID` nas variáveis
+de ambiente do serviço `servicosja-api`.
 
 ---
 
