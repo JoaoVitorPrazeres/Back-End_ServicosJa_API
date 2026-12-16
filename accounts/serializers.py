@@ -14,6 +14,37 @@ from avaliacoes.models import Avaliacao
 
 User = get_user_model() 
 
+class GoogleAuthRequestSerializer(serializers.Serializer):
+    id_token = serializers.CharField(
+        write_only=True,
+        trim_whitespace=True,
+        max_length=8192,
+    )
+    tipo_perfil = serializers.ChoiceField(
+        choices=[('cliente', 'Cliente'), ('prestador', 'Prestador')],
+        required=False,
+    )
+
+
+class GoogleAuthResponseSerializer(serializers.Serializer):
+    access = serializers.CharField()
+    refresh = serializers.CharField()
+    user_id = serializers.IntegerField()
+    nome = serializers.CharField()
+    email = serializers.EmailField()
+    tipo_usuario = serializers.ChoiceField(choices=User.TIPO_USUARIO_ESCOLHA)
+    profile_id = serializers.IntegerField(allow_null=True)
+
+
+class GoogleAuthErrorSerializer(serializers.Serializer):
+    detail = serializers.CharField()
+    code = serializers.CharField()
+    errors = serializers.DictField(
+        child=serializers.JSONField(),
+        required=False,
+    )
+
+
 class ClienteRegistrationSerializer(serializers.ModelSerializer):
     dt_nascimento = serializers.DateField(format="%d/%m/%Y", input_formats=["%d/%m/%Y", "%Y-%m-%d"])
     telefone_contato = serializers.CharField(write_only=True, validators=[validar_telefone], required=True)

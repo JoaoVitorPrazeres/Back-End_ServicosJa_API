@@ -133,6 +133,7 @@ class User(AbstractUser):
     dt_nascimento = models.DateField(null=True)
     genero = models.CharField(max_length=1, choices=ESCOLHA_GENERO, null=True)
     cpf = models.CharField(max_length=11, null=True, help_text='CPF sem pontuação')
+    google_sub = models.CharField(max_length=255, unique=True, null=True, blank=True)
     is_deleted = models.BooleanField(default=False, editable=False)
     deleted_at = models.DateTimeField(null=True, blank=True, editable=False)
 
@@ -245,10 +246,10 @@ class ClienteProfile(models.Model):
 class PrestadorProfile(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='perfil_prestador')
     biografia = models.TextField(blank=True)
-    telefone_publico = models.CharField(max_length=11, null=True)
-    cep = models.CharField(max_length=8)
-    rua = models.CharField(max_length=150)
-    numero_casa = models.CharField(max_length=20)
+    telefone_publico = models.CharField(max_length=11, null=True, blank=True)
+    cep = models.CharField(max_length=8, blank=True)
+    rua = models.CharField(max_length=150, blank=True)
+    numero_casa = models.CharField(max_length=20, blank=True)
     complemento = models.CharField(max_length=100, blank=True)
     cidade = models.CharField(max_length=100, blank=True)
     bairro = models.CharField(max_length=100, blank=True)

@@ -37,6 +37,7 @@ urlpatterns = [
     ),
     # renovar token expirado.
     path("api/auth/token/refresh/", TokenRefreshView.as_view(), name="token_refresh"),
+    path("api/auth/google/", include("accounts.google_auth_urls")),
     # Rotas de "login/logout" do DRF para teste.
     path("api-auth/", include("rest_framework.urls")),
     # Rotas do accounts apps

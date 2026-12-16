@@ -14,6 +14,7 @@ Faker==33.1.0
 geographiclib==2.1
 geopy==2.4.1
 gunicorn==21.2.0
+google-auth==2.45.0
 idna==3.11
 inflection==0.5.1
 jsonschema==4.25.1

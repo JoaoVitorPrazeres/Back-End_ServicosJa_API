@@ -2,7 +2,13 @@ from rest_framework import generics, status
 from rest_framework.views import APIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
 from rest_framework_simplejwt.tokens import RefreshToken
+from django.conf import settings
+from django.db import IntegrityError, transaction
+from google.auth import exceptions as google_auth_exceptions
+from google.auth.transport.requests import Request as GoogleAuthRequest
+from google.oauth2 import id_token
 from .serializers import (
     ClienteRegistrationSerializer, 
     PrestadorRegistrationSerializer, 
@@ -10,9 +16,14 @@ from .serializers import (
     ClienteProfileEditSerializer,
     PrestadorListSerializer
 )
+from .serializers import (
+    GoogleAuthErrorSerializer,
+    GoogleAuthRequestSerializer,
+    GoogleAuthResponseSerializer,
+)
 from rest_framework_simplejwt.views import TokenObtainPairView
 from .serializers import CustomTokenObtainPairSerializer, UserProfileSerializer
-from .models import PrestadorProfile, User
+from .models import ClienteProfile, PrestadorProfile, User
 from .serializers import PrestadorPublicoSerializer
 from drf_spectacular.utils import extend_schema
 import math
@@ -66,6 +77,222 @@ class PrestadorRegistrationView(generics.CreateAPIView):
 class CustomTokenObtainPairView(TokenObtainPairView):
     #View personalizada para obtenção de token JWT
     serializer_class = CustomTokenObtainPairSerializer
+
+
+class GoogleAuthView(APIView):
+    permission_classes = [AllowAny]
+    throttle_classes = [AnonRateThrottle]
+
+    @extend_schema(
+        request=GoogleAuthRequestSerializer,
+        responses={
+            200: GoogleAuthResponseSerializer,
+            400: GoogleAuthErrorSerializer,
+            401: GoogleAuthErrorSerializer,
+            403: GoogleAuthErrorSerializer,
+            503: GoogleAuthErrorSerializer,
+        },
+        description=(
+            "Valida um Google Identity Services ID token. Para uma conta nova, "
+            "envie tipo_perfil como cliente ou prestador."
+        ),
+    )
+    def post(self, request):
+        request_serializer = GoogleAuthRequestSerializer(data=request.data)
+        if not request_serializer.is_valid():
+            return self._error(
+                "O payload enviado é inválido.",
+                "invalid_request",
+                status.HTTP_400_BAD_REQUEST,
+                errors=request_serializer.errors,
+            )
+        if not settings.GOOGLE_CLIENT_ID:
+            return self._error(
+                "A autenticação Google não está configurada no servidor.",
+                "google_auth_not_configured",
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        try:
+            claims = id_token.verify_oauth2_token(
+                request_serializer.validated_data["id_token"],
+                GoogleAuthRequest(),
+                audience=settings.GOOGLE_CLIENT_ID,
+            )
+        except google_auth_exceptions.TransportError:
+            return self._error(
+                "Não foi possível verificar o token com o Google no momento.",
+                "google_verification_unavailable",
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except (ValueError, google_auth_exceptions.GoogleAuthError):
+            return self._error(
+                "O ID token do Google é inválido ou expirou.",
+                "invalid_google_token",
+                status.HTTP_401_UNAUTHORIZED,
+            )
+
+        email = claims.get("email")
+        subject = claims.get("sub")
+        if (
+            not isinstance(email, str)
+            or not email.strip()
+            or not isinstance(subject, str)
+            or not subject
+            or claims.get("email_verified") is not True
+        ):
+            return self._error(
+                "O Google não forneceu uma identidade com email verificado.",
+                "unverified_google_identity",
+                status.HTTP_401_UNAUTHORIZED,
+            )
+
+        email = email.strip().casefold()
+        try:
+            user = self._get_or_create_user(
+                email=email,
+                subject=subject,
+                claims=claims,
+                tipo_perfil=request_serializer.validated_data.get("tipo_perfil"),
+            )
+        except GoogleAccountForbidden as exc:
+            return self._error(str(exc), exc.code, status.HTTP_403_FORBIDDEN)
+        except GoogleProfileTypeRequired:
+            return self._error(
+                "Informe tipo_perfil como cliente ou prestador para concluir o cadastro.",
+                "profile_type_required",
+                status.HTTP_400_BAD_REQUEST,
+            )
+
+        refresh = RefreshToken.for_user(user)
+        profile_id = None
+        if user.tipo_usuario == "cliente":
+            try:
+                profile_id = user.perfil_cliente.pk
+            except ClienteProfile.DoesNotExist:
+                pass
+        elif user.tipo_usuario == "prestador":
+            try:
+                profile_id = user.perfil_prestador.pk
+            except PrestadorProfile.DoesNotExist:
+                pass
+
+        response_data = {
+            "access": str(refresh.access_token),
+            "refresh": str(refresh),
+            "user_id": user.pk,
+            "nome": user.nome_completo,
+            "email": user.email,
+            "tipo_usuario": user.tipo_usuario,
+            "profile_id": profile_id,
+        }
+        return Response(response_data, status=status.HTTP_200_OK)
+
+    @staticmethod
+    def _error(detail, code, response_status, errors=None):
+        response_data = {"detail": detail, "code": code}
+        if errors is not None:
+            response_data["errors"] = errors
+        return Response(response_data, status=response_status)
+
+    @staticmethod
+    @transaction.atomic
+    def _get_or_create_user(email, subject, claims, tipo_perfil):
+        user = User.all_objects.select_for_update().filter(google_sub=subject).first()
+        if user is None:
+            matching_users = list(
+                User.all_objects.select_for_update().filter(email__iexact=email)[:2]
+            )
+            if len(matching_users) > 1:
+                raise GoogleAccountForbidden(
+                    "Há mais de uma conta com este email; entre em contato com o suporte.",
+                    "ambiguous_email",
+                )
+            user = matching_users[0] if matching_users else None
+
+        if user is not None:
+            if user.is_deleted or not user.is_active:
+                raise GoogleAccountForbidden(
+                    "Esta conta está desativada e não pode entrar com o Google.",
+                    "account_disabled",
+                )
+            if user.google_sub and user.google_sub != subject:
+                raise GoogleAccountForbidden(
+                    "Esta conta já está vinculada a outra identidade Google.",
+                    "google_account_conflict",
+                )
+            if not user.google_sub:
+                user.google_sub = subject
+                user.save(update_fields=["google_sub"])
+            return user
+
+        if not tipo_perfil:
+            raise GoogleProfileTypeRequired
+
+        display_name = claims.get("name")
+        if not isinstance(display_name, str) or not display_name.strip():
+            display_name = email.split("@", 1)[0]
+        display_name = display_name.strip()[:255]
+
+        try:
+            with transaction.atomic():
+                user = User(
+                    username=email,
+                    email=email,
+                    nome_completo=display_name.strip(),
+                    tipo_usuario=tipo_perfil,
+                    google_sub=subject,
+                )
+                user.set_unusable_password()
+                user.save()
+
+                if tipo_perfil == "cliente":
+                    ClienteProfile.objects.create(
+                        user=user,
+                        cep="",
+                        rua="",
+                        numero_casa="",
+                    )
+                else:
+                    PrestadorProfile.objects.create(
+                        user=user,
+                        cep="",
+                        rua="",
+                        numero_casa="",
+                    )
+        except IntegrityError:
+            # A concurrent request may have created or linked this identity first.
+            user = User.all_objects.select_for_update().filter(google_sub=subject).first()
+            if user is None:
+                user = User.all_objects.select_for_update().filter(
+                    email__iexact=email
+                ).first()
+            if user is None:
+                raise
+            if user.is_deleted or not user.is_active:
+                raise GoogleAccountForbidden(
+                    "Esta conta está desativada e não pode entrar com o Google.",
+                    "account_disabled",
+                )
+            if user.google_sub != subject:
+                raise GoogleAccountForbidden(
+                    "Esta conta já está vinculada a outra identidade Google.",
+                    "google_account_conflict",
+                )
+            return user
+
+        return user
+
+
+class GoogleAccountForbidden(Exception):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+class GoogleProfileTypeRequired(Exception):
+    pass
+
 
 # Fórmula matemática para cálculo de distância entre dois pontos (latitude/longitude)
 def calcular_distancia(lat1, lon1, lat2, lon2):
