@@ -1,0 +1,19 @@
+[run]
+source =
+    accounts
+    avaliacoes
+    config
+    contratacoes
+    portfolio
+    servicos
+omit =
+    */admin.py
+    */apps.py
+    */migrations/*
+    */tests.py
+    */asgi.py
+    */wsgi.py
+
+[report]
+fail_under = 85
+show_missing = True

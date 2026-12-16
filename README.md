@@ -69,6 +69,18 @@ A API possui documentação interativa completa. Com o servidor rodando, acesse:
 *   **Swagger UI**: `http://127.0.0.1:8000/api/docs/`
 *   **ReDoc**: `http://127.0.0.1:8000/api/redoc/`
 
+## 🧪 Testes e cobertura
+
+Instale as dependências de desenvolvimento e execute a suíte com o limite de
+85% configurado em `.coveragerc`:
+
+```bash
+pip install -r requirements-dev.txt
+coverage erase
+coverage run manage.py test
+coverage report
+```
+
 ### Entrar com o Google
 
 Envie o ID token emitido pelo Google Identity Services para `POST /api/auth/google/`:
